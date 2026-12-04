@@ -87,6 +87,13 @@ docker compose up hermine-downloader        # Run once (foreground)
 docker compose up -d hermine-web            # Start web UI
 ```
 
+## Session / Device Identity (fixed 2026-12-05)
+- `.hermine_session.json` (bind-mounted single file, written in place, 0600) holds a PERMANENT `device_id`.
+  Never regenerate it: a new device_id = new device in the user's Hermine account.
+- `HERMINE_DEVICE_ID` in `.env` pins it (set to nj3RmdiF…). Stale client_key -> re-login with same device_id, max 1 per run.
+- `message/content` MARKS CHANNELS AS READ (verified). The downloader therefore marks TARGET_CHANNELS read.
+- Backup of pre-fix state: `~/thw/backups/hermine-fotos-20261205-0019/RESTORE.md`, git tag `deployed-backup-20261205`.
+
 ## Known Issues
 - EXIF author setting fails on some images: `"dump" got wrong type of exif value` - non-blocking, file still uploads
 - `retry_pending_uploads` + `DELETE_LOCAL_AFTER_UPLOAD=true` race condition: if a file is re-downloaded and uploaded during channel processing, the retry step may find the old DB record but local file is gone. Resolves on subsequent runs.
