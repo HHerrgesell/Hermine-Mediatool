@@ -5,8 +5,9 @@ import random
 import string
 import json
 import threading
+import os
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import List, Dict, Any, Optional
 from dataclasses import dataclass
 import requests
@@ -39,18 +40,26 @@ class MediaFile:
 class HermineClient:
     """Hermine/Stashcat API Client"""
 
-    # Session cache settings
+    # Session persistence
+    # The device_id is a PERMANENT identity: it is generated once and never
+    # rotated. A new device_id shows up as a new device in the user's account,
+    # so we must never throw it away just because the client_key went stale.
+    # Only the client_key is renewed (re-login with the SAME device_id).
     SESSION_CACHE_FILE = Path(".hermine_session.json")
-    SESSION_CACHE_DAYS = 7
+    SESSION_FILE_VERSION = 2
+    # Max. re-logins per process, so a server-side problem can never turn into
+    # a login loop (keeps the footprint small).
+    MAX_RELOGINS_PER_RUN = 1
 
     def __init__(self, base_url: str, username: str, password: str,
                  timeout: int = 30, verify_ssl: bool = True,
                  app_domain: str = "https://app.thw-messenger.de",
                  file_domain: str = "https://app.thw-messenger.de/thw/app.thw-messenger.de",
                  user_agent: str = "Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/97.0.4692.99 Mobile Safari/537.36",
-                 app_name: str = "hermine@thw-Chrome:97.0.4692.99-browser-4.11.1"):
+                 app_name: str = "hermine@thw-Chrome:97.0.4692.99-browser-4.11.1",
+                 device_id: Optional[str] = None):
         """Initialize Hermine client
-        
+
         Args:
             base_url: Base URL for Hermine API
             username: Username for authentication
@@ -61,6 +70,8 @@ class HermineClient:
             file_domain: Domain pattern for file downloads
             user_agent: User-Agent string for requests
             app_name: App identifier for authentication
+            device_id: Optional fixed device id (else HERMINE_DEVICE_ID env,
+                else the persisted one, else a new one is generated ONCE)
         """
         self.base_url = base_url.rstrip('/')
         self.username = username
@@ -72,25 +83,32 @@ class HermineClient:
         self.user_agent = user_agent
         self.app_name = app_name
         self.session = requests.Session()
+        self._relogins = 0
+        self._auth_lock = threading.RLock()
 
-        # Try to load cached session
-        cached_session = self._load_session_cache()
+        cache = self._load_session_cache() or {}
+        pinned = (device_id or os.getenv("HERMINE_DEVICE_ID", "")).strip() or None
 
-        if cached_session:
-            # Use cached device_id and client_key
-            self.device_id = cached_session["device_id"]
-            self.client_key = cached_session["client_key"]
-            self.user_id = cached_session.get("user_id")
-            self.hidden_id = cached_session.get("hidden_id")
-            logger.info(f"✓ Using cached session (device_id: {self.device_id[:8]}...)")
+        if pinned:
+            self.device_id = pinned
+            if cache.get("device_id") and cache["device_id"] != pinned:
+                logger.warning("Session file has a different device_id than HERMINE_DEVICE_ID; "
+                               "using the pinned one and discarding the cached client_key")
+                cache = {}
+        elif cache.get("device_id"):
+            self.device_id = cache["device_id"]
         else:
-            # Generate new device ID
-            self.device_id = "".join(random.choice(string.ascii_letters + string.digits)
-                                    for _ in range(32))
-            self.client_key = None
-            self.user_id = None
-            self.hidden_id = None
-            logger.info(f"✓ Generated new device_id: {self.device_id[:8]}...")
+            self.device_id = "".join(random.SystemRandom().choice(string.ascii_letters + string.digits)
+                                     for _ in range(32))
+            logger.warning(f"Generated NEW device_id {self.device_id[:8]}... "
+                           "(this registers a new device; set HERMINE_DEVICE_ID to pin it)")
+
+        # Only reuse the client_key if it belongs to this account + device
+        same_account = cache.get("username") == self.username
+        self.client_key = cache.get("client_key") if same_account else None
+        self.user_id = cache.get("user_id") if same_account else None
+        self.hidden_id = cache.get("hidden_id") if same_account else None
+        self._session_meta = {k: cache.get(k) for k in ("created_at", "last_login_at")} if same_account else {}
 
         self._private_key_cache = None
         self._crypto_cache = None
@@ -106,89 +124,133 @@ class HermineClient:
             "User-Agent": self.user_agent,
         })
 
-        # Authenticate (will use cached session or create new one)
-        if not cached_session:
+        if not self.client_key:
+            logger.info(f"Kein gültiger client_key, Login mit bestehender device_id {self.device_id[:8]}...")
             self._authenticate()
         else:
-            # Verify cached session is still valid
+            logger.info(f"✓ Using cached session (device_id: {self.device_id[:8]}...)")
             try:
-                # Test with a simple API call
                 self.get_companies()
                 logger.info("✓ Cached session is still valid")
             except Exception as e:
-                logger.warning(f"Cached session invalid: {e}, re-authenticating...")
-                self.client_key = None
-                self._authenticate()
+                logger.warning(f"Cached session invalid: {e}, re-login with same device_id...")
+                self._relogin()
 
     def _load_session_cache(self) -> Optional[Dict[str, Any]]:
-        """Load cached session from file if valid"""
-        try:
-            if not self.SESSION_CACHE_FILE.exists():
-                return None
+        """Load persisted session. Never discards the device_id.
 
+        Accepts the old v1 format (with 'expires_at'), whose expiry is ignored:
+        the expiry was what caused a new device every week.
+        """
+        try:
+            if not self.SESSION_CACHE_FILE.exists() or self.SESSION_CACHE_FILE.stat().st_size == 0:
+                return None
             with open(self.SESSION_CACHE_FILE, 'r') as f:
                 cache = json.load(f)
-
-            # Check expiration
-            expires_at = datetime.fromisoformat(cache.get("expires_at", ""))
-            if datetime.now() >= expires_at:
-                logger.debug("Session cache expired")
-                self.SESSION_CACHE_FILE.unlink(missing_ok=True)
+            if not isinstance(cache, dict) or not cache.get("device_id"):
+                logger.warning("Session file has no device_id, ignoring it")
                 return None
-
-            # Check username matches
             if cache.get("username") != self.username:
-                logger.debug("Session cache username mismatch")
-                return None
-
-            logger.debug(f"Loaded session cache (expires: {expires_at.strftime('%Y-%m-%d %H:%M')})")
+                logger.warning("Session file belongs to another username; keeping device_id only")
             return cache
-
         except Exception as e:
-            logger.debug(f"Failed to load session cache: {e}")
+            logger.warning(f"Failed to load session file: {e}")
             return None
 
     def _save_session_cache(self) -> None:
-        """Save session to cache file"""
+        """Persist session.
+
+        Written in place (no rename) because the file is bind-mounted as a
+        single file into the container; permissions 0600 (contains client_key).
+        """
+        now = datetime.now().isoformat(timespec="seconds")
+        cache = {
+            "version": self.SESSION_FILE_VERSION,
+            "device_id": self.device_id,
+            "client_key": self.client_key,
+            "user_id": self.user_id,
+            "hidden_id": self.hidden_id,
+            "username": self.username,
+            "app_name": self.app_name,
+            "created_at": self._session_meta.get("created_at") or now,
+            "last_login_at": now,
+        }
         try:
-            cache = {
-                "device_id": self.device_id,
-                "client_key": self.client_key,
-                "user_id": self.user_id,
-                "hidden_id": self.hidden_id,
-                "username": self.username,
-                "expires_at": (datetime.now() + timedelta(days=self.SESSION_CACHE_DAYS)).isoformat()
-            }
-
-            with open(self.SESSION_CACHE_FILE, 'w') as f:
-                json.dump(cache, f, indent=2)
-
-            logger.debug(f"Saved session cache (valid for {self.SESSION_CACHE_DAYS} days)")
-
+            data = json.dumps(cache, indent=2)
+            fd = os.open(self.SESSION_CACHE_FILE, os.O_WRONLY | os.O_CREAT, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(data)
+                f.truncate()
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                os.chmod(self.SESSION_CACHE_FILE, 0o600)
+            except OSError:
+                pass
+            self._session_meta = {"created_at": cache["created_at"], "last_login_at": now}
+            logger.debug("Saved session file")
         except Exception as e:
-            logger.warning(f"Failed to save session cache: {e}")
+            logger.warning(f"Failed to save session file: {e}")
 
-    def _post(self, url: str, data: Dict[str, Any], include_auth: bool = True) -> Dict[str, Any]:
-        """Make POST request to API"""
-        data["device_id"] = self.device_id
+    def _relogin(self) -> None:
+        """Renew client_key with the SAME device_id (bounded per run)."""
+        with self._auth_lock:
+            if self._relogins >= self.MAX_RELOGINS_PER_RUN:
+                raise RuntimeError("Re-login limit for this run reached; not logging in again")
+            self._relogins += 1
+            self.client_key = None
+            self._private_key_cache = None
+            self._crypto_cache = None
+            self._authenticate()
+
+    def _post(self, url: str, data: Dict[str, Any], include_auth: bool = True,
+              _retry: bool = True) -> Dict[str, Any]:
+        """Make POST request to API.
+
+        If an authenticated call fails with an API error, check whether the
+        session itself is dead (cheap 'company/member' probe). Only then renew
+        the client_key once (same device_id) and repeat the call.
+        """
+        payload = dict(data)
+        payload["device_id"] = self.device_id
         if include_auth and self.client_key:
-            data["client_key"] = self.client_key
+            payload["client_key"] = self.client_key
 
         response = self.session.post(
             f"{self.base_url}/{url}",
-            data=data,
+            data=payload,
             timeout=self.timeout,
             verify=self.verify_ssl
         )
+        if (response.status_code in (401, 403) and include_auth and _retry
+                and url != "auth/login" and self._relogins < self.MAX_RELOGINS_PER_RUN):
+            logger.warning(f"HTTP {response.status_code} on {url}, renewing session (same device_id)")
+            self._relogin()
+            return self._post(url, data, include_auth, _retry=False)
         response.raise_for_status()
 
         resp_data = response.json()
         if resp_data.get("status", {}).get("value") != "OK":
-            raise ValueError(resp_data.get("status", {}).get("message", "Unknown error"))
+            msg = resp_data.get("status", {}).get("message", "Unknown error")
+            if (include_auth and _retry and url not in ("auth/login", "company/member")
+                    and self._relogins < self.MAX_RELOGINS_PER_RUN and not self._session_alive()):
+                logger.warning(f"API error on {url} ({msg}) and session is dead, "
+                               "renewing session (same device_id)")
+                self._relogin()
+                return self._post(url, data, include_auth, _retry=False)
+            raise ValueError(msg)
         return resp_data.get("payload", {})
 
+    def _session_alive(self) -> bool:
+        """Cheap probe whether the current client_key is still accepted."""
+        try:
+            self._post("company/member", {"no_cache": True}, _retry=False)
+            return True
+        except Exception:
+            return False
+
     def _authenticate(self) -> None:
-        """Authenticate against Hermine API"""
+        """Authenticate against Hermine API (reuses self.device_id)"""
         try:
             data = self._post("auth/login", {
                 "email": self.username,
@@ -202,9 +264,7 @@ class HermineClient:
             self.user_id = data["userinfo"]["id"]
             self.hidden_id = data["userinfo"]["socket_id"]
 
-            logger.info(f"✓ Authentifiziert als {self.username}")
-
-            # Save session to cache
+            logger.info(f"✓ Authentifiziert als {self.username} (device_id {self.device_id[:8]}...)")
             self._save_session_cache()
 
         except (RequestException, ValueError) as e:

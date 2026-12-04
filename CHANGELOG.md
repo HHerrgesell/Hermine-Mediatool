@@ -2,6 +2,15 @@
 
 Alle bemerkenswerten Änderungen dieses Projekts werden in dieser Datei dokumentiert.
 
+
+## [Unreleased]
+### Fixed
+- Kein neues Gerät mehr pro Woche: Die `device_id` wird dauerhaft gespeichert und nie
+  mehr verworfen. Abgelaufene `client_key`s werden mit derselben `device_id` erneuert
+  (höchstens 1 Re-Login pro Lauf). Altes Sessionformat (v1 mit `expires_at`) wird übernommen.
+- Optional `HERMINE_DEVICE_ID` zum Festpinnen der Geräte-ID.
+- Session-Datei wird mit Rechten 0600 geschrieben.
+
 ## [1.2.0] - 2026-01-18
 
 ### Dokumentation
