@@ -53,6 +53,14 @@ class HermineClient:
     # Max. re-logins per process, so a server-side problem can never turn into
     # a login loop (keeps the footprint small).
     MAX_RELOGINS_PER_RUN = 1
+    # Fetch messages with preview=true so the user's unread counter in the Hermine app
+    # is NOT reset (verified 2026-12-05: unread 1->1; file metadata, keys and full-size
+    # downloads still work). Set HERMINE_MARK_READ=true to restore the old behaviour.
+    MARK_READ = os.getenv("HERMINE_MARK_READ", "false").strip().lower() in ("1", "true", "yes")
+
+    def _content_params(self, params: dict) -> dict:
+        """Add preview=true to message/content requests unless marking read is wanted."""
+        return params if self.MARK_READ else {**params, "preview": "true"}
 
     def __init__(self, base_url: str, username: str, password: str,
                  timeout: int = 30, verify_ssl: bool = True,
@@ -441,12 +449,12 @@ class HermineClient:
 
         try:
             while True:
-                data = self._post("message/content", {
+                data = self._post("message/content", self._content_params({
                     "channel_id": channel_id,
                     "source": "channel",
                     "limit": limit,
                     "offset": offset,
-                })
+                }))
 
                 messages = data.get("messages", [])
 
@@ -708,12 +716,12 @@ class HermineClient:
         try:
             logger.info(f"=== DEBUG: Fetching message response for channel {channel_id} ===")
 
-            data = self._post("message/content", {
+            data = self._post("message/content", self._content_params({
                 "channel_id": channel_id,
                 "source": "channel",
                 "limit": limit,
                 "offset": 0,
-            })
+            }))
 
             # Pretty print the response
             logger.info("=== Full API Response ===")

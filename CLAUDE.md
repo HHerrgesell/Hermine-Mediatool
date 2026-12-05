@@ -92,7 +92,7 @@ docker compose up -d hermine-web            # Start web UI
   (`HERMINE_SESSION_FILE`). Server accepts only the NEWEST client_key per device -> tools must share the key. Holds a PERMANENT `device_id`.
   Never regenerate it: a new device_id = new device in the user's Hermine account.
 - `HERMINE_DEVICE_ID` in `.env` pins it (set to nj3RmdiF…). Stale client_key -> re-login with same device_id, max 1 per run.
-- `message/content` MARKS CHANNELS AS READ (verified). The downloader therefore marks TARGET_CHANNELS read.
+- `message/content` without `preview` MARKS CHANNELS AS READ (verified). The client therefore always sends `preview=true` (`_content_params`, verified: unread unchanged, file keys + full-size downloads work). Never add a message/content call without it.
 - Backup of pre-fix state: `~/thw/backups/hermine-fotos-20261205-0019/RESTORE.md`, git tag `deployed-backup-20261205`.
 
 ## Known Issues

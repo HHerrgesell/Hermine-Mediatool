@@ -4,6 +4,9 @@ Alle bemerkenswerten Änderungen dieses Projekts werden in dieser Datei dokument
 
 
 ## [Unreleased]
+### Geändert (2026-12-05)
+- Nachrichten werden mit `preview=true` abgerufen: Der Bilderkanal wird in der Hermine-App **nicht mehr als gelesen markiert**. Verifiziert: Ungelesen-Zähler bleibt unverändert, Dateischlüssel und Downloads in voller Auflösung funktionieren weiter. Altes Verhalten per `HERMINE_MARK_READ=true`.
+
 ### Fixed
 - Kein neues Gerät mehr pro Woche: Die `device_id` wird dauerhaft gespeichert und nie
   mehr verworfen. Abgelaufene `client_key`s werden mit derselben `device_id` erneuert
