@@ -120,6 +120,31 @@ class SessionPersistenceTest(unittest.TestCase):
             c._post("channels/subscripted", {"company": "c1"})
         self.assertEqual(len(server.logins), 1)
 
+    def test_adopts_newer_key_from_shared_file_instead_of_login(self):
+        self.write_v1(client_key="KEY-DEAD")
+        server = FakeServer(valid_keys=("KEY-OTHER-TOOL",))
+        # another tool on the same device logged in meanwhile and wrote the shared file
+        data = json.loads(self.file.read_text())
+        orig_load = HermineClient._load_session_cache
+
+        def load_then_other_tool_writes(client):
+            cache = orig_load(client)
+            data["client_key"] = "KEY-OTHER-TOOL"
+            self.file.write_text(json.dumps(data))
+            return cache
+        with mock.patch.object(HermineClient, "_load_session_cache", load_then_other_tool_writes):
+            c = self.make(server)
+        self.assertEqual(server.logins, [])
+        self.assertEqual(c.client_key, "KEY-OTHER-TOOL")
+
+    def test_save_keeps_foreign_fields(self):
+        self.file.write_text(json.dumps({"device_id": "DEV-ORIGINAL", "client_key": "KEY-DEAD",
+                                         "username": "user@example", "assist_field": 1}))
+        self.make(FakeServer())
+        saved = json.loads(self.file.read_text())
+        self.assertEqual(saved["assist_field"], 1)
+        self.assertEqual(saved["socket_id"], saved["hidden_id"])
+
     def test_post_does_not_mutate_caller_dict(self):
         self.write_v1()
         server = FakeServer()

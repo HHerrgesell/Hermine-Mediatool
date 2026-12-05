@@ -45,7 +45,10 @@ class HermineClient:
     # rotated. A new device_id shows up as a new device in the user's account,
     # so we must never throw it away just because the client_key went stale.
     # Only the client_key is renewed (re-login with the SAME device_id).
-    SESSION_CACHE_FILE = Path(".hermine_session.json")
+    # Shared with hermine-assist (same device): the server accepts only the newest
+    # client_key per device, so all tools must use ONE session file. Mount the
+    # directory (not the file) so atomic replaces are visible to every container.
+    SESSION_CACHE_FILE = Path(os.getenv("HERMINE_SESSION_FILE", ".hermine_session.json"))
     SESSION_FILE_VERSION = 2
     # Max. re-logins per process, so a server-side problem can never turn into
     # a login loop (keeps the footprint small).
@@ -107,7 +110,7 @@ class HermineClient:
         same_account = cache.get("username") == self.username
         self.client_key = cache.get("client_key") if same_account else None
         self.user_id = cache.get("user_id") if same_account else None
-        self.hidden_id = cache.get("hidden_id") if same_account else None
+        self.hidden_id = (cache.get("hidden_id") or cache.get("socket_id")) if same_account else None
         self._session_meta = {k: cache.get(k) for k in ("created_at", "last_login_at")} if same_account else {}
 
         self._private_key_cache = None
@@ -164,25 +167,46 @@ class HermineClient:
         single file into the container; permissions 0600 (contains client_key).
         """
         now = datetime.now().isoformat(timespec="seconds")
+        try:   # keep fields written by other tools (e.g. last_login_ts of hermine-assist)
+            existing = json.loads(self.SESSION_CACHE_FILE.read_text()) if self.SESSION_CACHE_FILE.exists() else {}
+            if not isinstance(existing, dict):
+                existing = {}
+            existing.pop("expires_at", None)   # legacy v1 field, meaningless now
+        except (OSError, ValueError):
+            existing = {}
         cache = {
+            **existing,
             "version": self.SESSION_FILE_VERSION,
             "device_id": self.device_id,
             "client_key": self.client_key,
             "user_id": self.user_id,
             "hidden_id": self.hidden_id,
+            "socket_id": self.hidden_id,
             "username": self.username,
             "app_name": self.app_name,
             "created_at": self._session_meta.get("created_at") or now,
             "last_login_at": now,
+            "last_login_ts": datetime.now().timestamp(),
         }
         try:
             data = json.dumps(cache, indent=2)
-            fd = os.open(self.SESSION_CACHE_FILE, os.O_WRONLY | os.O_CREAT, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(data)
-                f.truncate()
-                f.flush()
-                os.fsync(f.fileno())
+            tmp = self.SESSION_CACHE_FILE.with_name(self.SESSION_CACHE_FILE.name + ".tmp")
+            try:
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    f.write(data)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, self.SESSION_CACHE_FILE)          # atomic (directory mount)
+            except OSError:
+                # single-file bind mount: rename impossible -> rewrite in place
+                tmp.unlink(missing_ok=True)
+                fd = os.open(self.SESSION_CACHE_FILE, os.O_WRONLY | os.O_CREAT, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    f.write(data)
+                    f.truncate()
+                    f.flush()
+                    os.fsync(f.fileno())
             try:
                 os.chmod(self.SESSION_CACHE_FILE, 0o600)
             except OSError:
@@ -192,9 +216,22 @@ class HermineClient:
         except Exception as e:
             logger.warning(f"Failed to save session file: {e}")
 
+    def _adopt_shared_key(self) -> bool:
+        """Another tool on the same device may have logged in meanwhile: use its key."""
+        cache = self._load_session_cache() or {}
+        key = cache.get("client_key")
+        if (key and key != self.client_key and cache.get("device_id") == self.device_id
+                and cache.get("username") == self.username):
+            logger.info("Using newer client_key from shared session file")
+            self.client_key = key
+            return True
+        return False
+
     def _relogin(self) -> None:
         """Renew client_key with the SAME device_id (bounded per run)."""
         with self._auth_lock:
+            if self._adopt_shared_key() and self._session_alive():
+                return
             if self._relogins >= self.MAX_RELOGINS_PER_RUN:
                 raise RuntimeError("Re-login limit for this run reached; not logging in again")
             self._relogins += 1
