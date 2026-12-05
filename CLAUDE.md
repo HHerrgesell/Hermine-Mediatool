@@ -88,7 +88,8 @@ docker compose up -d hermine-web            # Start web UI
 ```
 
 ## Session / Device Identity (fixed 2026-12-05)
-- `.hermine_session.json` (bind-mounted single file, written in place, 0600) holds a PERMANENT `device_id`.
+- Session file is SHARED with hermine-assist: `~/thw/hermine-session/hermine_session.json`, mounted as directory at `/session`
+  (`HERMINE_SESSION_FILE`). Server accepts only the NEWEST client_key per device -> tools must share the key. Holds a PERMANENT `device_id`.
   Never regenerate it: a new device_id = new device in the user's Hermine account.
 - `HERMINE_DEVICE_ID` in `.env` pins it (set to nj3RmdiF…). Stale client_key -> re-login with same device_id, max 1 per run.
 - `message/content` MARKS CHANNELS AS READ (verified). The downloader therefore marks TARGET_CHANNELS read.

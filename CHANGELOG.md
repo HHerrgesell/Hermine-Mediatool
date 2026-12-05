@@ -10,6 +10,9 @@ Alle bemerkenswerten Änderungen dieses Projekts werden in dieser Datei dokument
   (höchstens 1 Re-Login pro Lauf). Altes Sessionformat (v1 mit `expires_at`) wird übernommen.
 - Optional `HERMINE_DEVICE_ID` zum Festpinnen der Geräte-ID.
 - Session-Datei wird mit Rechten 0600 geschrieben.
+- Gemeinsame Session mit hermine-assist (`HERMINE_SESSION_FILE`, Verzeichnis-Mount): Der Server akzeptiert
+  pro Gerät nur den neuesten client_key. Vor einem Re-Login wird ein neuerer Key aus der Datei übernommen.
+  Fremde Felder bleiben beim Speichern erhalten, Schreiben atomar.
 
 ## [1.2.0] - 2026-01-18
 
