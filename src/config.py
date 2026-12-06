@@ -6,6 +6,23 @@ from typing import List, Optional
 from dotenv import load_dotenv
 
 
+
+_SECRET_HINTS = ('password', 'passwd', 'secret', 'token', 'key', 'username', 'user')
+
+
+def _redact(value, name: str = ''):
+    """Recursively replace secret-looking values (by key name) with '***'.
+
+    Usernames are redacted too (personal data). Never log credentials.
+    """
+    if isinstance(value, dict):
+        return {k: _redact(v, str(k)) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact(v, name) for v in value]
+    if value and any(h in name.lower() for h in _SECRET_HINTS):
+        return '***'
+    return value
+
 @dataclass
 class HermineConfig:
     """Hermine API Configuration"""
@@ -181,15 +198,15 @@ class Config:
         return [item.strip() for item in value.split(',') if item.strip()]
 
     def to_dict(self) -> dict:
-        """Convert configuration to dictionary (for logging)."""
-        return {
+        """Convert configuration to dictionary (for logging). Secrets are redacted."""
+        return _redact({
             'hermine': asdict(self.hermine),
             'storage': asdict(self.storage),
             'download': asdict(self.download),
             'nextcloud': asdict(self.nextcloud),
             'logging': asdict(self.logging),
             'target_channels': self.target_channels
-        }
+        })
 
     def validate(self) -> bool:
         """Validate configuration."""

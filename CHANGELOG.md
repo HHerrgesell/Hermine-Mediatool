@@ -4,6 +4,9 @@ Alle bemerkenswerten Änderungen dieses Projekts werden in dieser Datei dokument
 
 
 ## [Unreleased]
+### Sicherheit (2026-12-06)
+- Konfigurations-Log maskiert Passwörter, Schlüssel und Benutzernamen (vorher Klartext in jedem Lauf).
+
 ### Geändert (2026-12-05)
 - Nachrichten werden mit `preview=true` abgerufen: Der Bilderkanal wird in der Hermine-App **nicht mehr als gelesen markiert**. Verifiziert: Ungelesen-Zähler bleibt unverändert, Dateischlüssel und Downloads in voller Auflösung funktionieren weiter. Altes Verhalten per `HERMINE_MARK_READ=true`.
 
